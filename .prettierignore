@@ -1,0 +1,10 @@
+dist/
+coverage/
+node_modules/
+package-lock.json
+openfeature/dist/
+openfeature/coverage/
+openfeature/node_modules/
+openfeature/package-lock.json
+src/core/
+openfeature/src/bridge/
