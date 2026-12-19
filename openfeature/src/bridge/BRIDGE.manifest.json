@@ -1,0 +1,8 @@
+{
+  "version": "0.23.1",
+  "files": {
+    "json-value.ts": "cb937112529604c01526a106a4d7340c4941104f6c7c206e9464f1af5ce630c4",
+    "options.ts": "09ea47fedb97ca4104820f74ee7e007a2ee8eec1da64da897789db768a6f704e",
+    "targeting.ts": "ebe698126ebaa11d0e5f1d742933a70f87a9085d00145282dff78e8a06cb677b"
+  }
+}

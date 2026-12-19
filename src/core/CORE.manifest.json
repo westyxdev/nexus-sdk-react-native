@@ -1,0 +1,18 @@
+{
+  "version": "0.23.1",
+  "files": {
+    "auth.ts": "2c2ef0a6282a3a147d34abfdf8f698cf2425e5420e8e66514a1881da4dc2e03f",
+    "backoff.ts": "2a23630f5e59b4d83409cdf1b617f08e09a4767e23fc585909b69ef9112192d9",
+    "client.ts": "6f8a50a87c265a7aa88d971fbf0b834e6d6ce969eb554ac36a25abd49dce6749",
+    "config.ts": "9b8ccf610326c7892f2a605efb801d0f1624641f4316f9e716ad78b38192ebcc",
+    "dev-session.ts": "5855f5bfd983ebc85e7aa82817a2bb01937235a0ca1bbdd1e65f24d2bbb7f880",
+    "errors.ts": "fd7bc017f82a8551532140bcd91226eba55f288d9d14e68afd8198b3ea7f9769",
+    "http.ts": "be6d4c517264b25ae55ba053f949de4264d67bd71bb4f469a3c4ac1af17c6c46",
+    "index.ts": "bbbe2df6678904e42fcd15ee5ec8a6cb6ffa25a2f877471d4fc8df80b80e08ab",
+    "json.ts": "1ac6784a13424a2d62c11483760d2b5290e6cd31024097604975b39cc7a11b0f",
+    "logger.ts": "5c7460b5c0bf696bdbcb2c6c4b83a8b722583d4ea6c829b02134ffb73b7b295b",
+    "observer.ts": "d3b7a0174075c8af0428a64b8379b4ac2622b4573e278213c28d19dbf916cbfe",
+    "sse.ts": "3b8240d9df9b0d571ceabb52635a12f35db09671d3beeff40c7d55a9819f529e",
+    "wire.ts": "7a2d0b80f28be7e4574c70f8dca13941df05a2fb08647fe568bee837cd6b5975"
+  }
+}

@@ -1,0 +1,345 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-verify:
+    name: Lint, Typecheck & Vendored Checks
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run verify:core, verify:bridge, verify:peer-range, eslint, and typecheck
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              echo "==> verify:core"
+              npm run verify:core
+              echo "==> verify:bridge"
+              npm run verify:bridge
+              echo "==> verify:peer-range"
+              npm run verify:peer-range
+              echo "==> eslint & typecheck"
+              npm ci
+              (cd openfeature && npm ci --legacy-peer-deps)
+              npm run lint
+              npm run typecheck
+            '
+
+  security-trivy:
+    name: Trivy
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Trivy filesystem scan
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-trivy-cache:/root/.cache \
+            docker.io/aquasec/trivy:0.76.2 \
+            fs --no-progress --include-dev-deps --scanners vuln,secret --severity HIGH,CRITICAL --exit-code 1 /src
+
+  test-react:
+    name: React ${{ matrix.react_version }} / Node ${{ matrix.node_version }}
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        react_version: ["18", "19"]
+        node_version: ["20.20.2", "22.23.5", "24.22.3", "26.13.1"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test React ${{ matrix.react_version }} on Node ${{ matrix.node_version }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            -e REACT_VERSION="${{ matrix.react_version }}" \
+            "docker.io/library/node:${{ matrix.node_version }}-alpine" \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              npm ci
+              npm install --no-save \
+                "react@${REACT_VERSION}" \
+                "react-dom@${REACT_VERSION}" \
+                "@types/react@${REACT_VERSION}" \
+                "@types/react-dom@${REACT_VERSION}"
+              node -e "console.log(\"react\", require(\"react/package.json\").version)"
+              npm run typecheck
+              npm test
+            '
+
+  verify-package-and-openfeature:
+    name: Package Shape, OpenFeature & Floor
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify sdk-react-native bundle, OpenFeature provider, zero-deps, and peer floor
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              npm ci
+              npm run build
+              echo "==> publint & attw (sdk-react-native)"
+              npx publint --strict
+              npx attw --pack .
+              echo "==> verify zero runtime dependencies (sdk-react-native)"
+              node -e "const p = require(\"./package.json\"); if (p.dependencies && Object.keys(p.dependencies).length > 0) { console.error(\"Unexpected runtime dependencies:\", p.dependencies); process.exit(1); }"
+              echo "==> openfeature typecheck, test, build, publint, attw"
+              cd openfeature
+              npm ci --legacy-peer-deps
+              npm run typecheck
+              npm test
+              npm run build
+              npx publint --strict
+              npx attw --pack .
+              node -e "const p = require(\"./package.json\"); if (p.dependencies && Object.keys(p.dependencies).length > 0) { console.error(\"Unexpected runtime dependencies:\", p.dependencies); process.exit(1); }"
+              echo "==> openfeature peer floor (1.10.0 / 1.12.0)"
+              npm install --no-save --legacy-peer-deps @openfeature/web-sdk@1.10.0 @openfeature/core@1.12.0
+              npm run typecheck
+              npm test
+            '
+
+  coverage:
+    name: Coverage
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run coverage for sdk-react-native and openfeature
+        run: |
+          mkdir -p "$PWD/_coverage/coverage" "$PWD/_coverage/openfeature/coverage"
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/_coverage:/out" \
+            -v nexus-npm-cache:/root/.npm \
+            -e npm_config_cache=/root/.npm \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              npm ci
+              npm run test:coverage
+              cp -a coverage/. /out/coverage/
+              cd openfeature
+              npm ci --legacy-peer-deps
+              npm run test:coverage
+              cp -a coverage/. /out/openfeature/coverage/
+              chown -R "${HOST_UID}:${HOST_GID}" /out
+            '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-reports
+          path: _coverage/
+          retention-days: 7
+
+  sonarqube:
+    name: SonarQube
+    if: github.ref == 'refs/heads/main'
+    needs: [coverage]
+    runs-on: [self-hosted, build]
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage-reports
+          path: .
+      - name: Run SonarQube scanner
+        env:
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/usr/src" \
+            -e HOME=/tmp \
+            -e SONAR_USER_HOME=/tmp/.sonar \
+            -e SONAR_HOST_URL="$SONAR_HOST_URL" \
+            -e SONAR_TOKEN="$SONAR_TOKEN" \
+            docker.io/sonarsource/sonar-scanner-cli:12.1.0.3233_8.0.1 \
+            -Dsonar.working.directory=/tmp/sonar-work \
+            -Dsonar.host.url="$SONAR_HOST_URL" \
+            -Dsonar.token="$SONAR_TOKEN"
+
+  publish-npm:
+    name: Publish sdk-react-native & openfeature-provider-react-native to npm
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - lint-and-verify
+      - security-trivy
+      - test-react
+      - verify-package-and-openfeature
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Verify tag is reachable from origin/main and matches package versions
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "ERROR: Tag $GITHUB_REF_NAME is not on origin/main. Refusing to publish."
+            exit 1
+          fi
+          VERSION="${GITHUB_REF_NAME#v}"
+          SDK_VER=$(node -p "require('./package.json').version")
+          OF_VER=$(node -p "require('./openfeature/package.json').version")
+          if [ "$SDK_VER" != "$VERSION" ] || [ "$OF_VER" != "$VERSION" ]; then
+            echo "ERROR: Tag v${VERSION} does not match package.json (${SDK_VER}) / openfeature/package.json (${OF_VER})."
+            exit 1
+          fi
+      - name: Build and pack both packages
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "$RUNNER_TEMP/tarballs"
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$RUNNER_TEMP/tarballs:/tarballs" \
+            -e VERSION="$VERSION" \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              cp -a /src /tmp/work
+              cd /tmp/work
+
+              npm ci
+              npm version "${VERSION}" --no-git-tag-version --allow-same-version
+              npm run build:prod
+              npx publint --strict
+              npx attw --pack .
+
+              : > /tarballs/manifest.tsv
+              TGZ="$(npm pack --silent --pack-destination /tarballs | tail -n 1)"
+              test -f "/tarballs/${TGZ}"
+              printf "%s\t%s\t%s\n" "@westyx-nexus/sdk-react-native" "${VERSION}" "${TGZ}" >> /tarballs/manifest.tsv
+
+              cd openfeature
+              npm ci --legacy-peer-deps
+              npm version "${VERSION}" --no-git-tag-version --allow-same-version
+              npm run build
+              npx publint --strict
+              npx attw --pack .
+              TGZ="$(npm pack --silent --pack-destination /tarballs | tail -n 1)"
+              test -f "/tarballs/${TGZ}"
+              printf "%s\t%s\t%s\n" "@westyx-nexus/openfeature-provider-react-native" "${VERSION}" "${TGZ}" >> /tarballs/manifest.tsv
+            '
+      - name: Publish both packages to npmjs.com via OIDC
+        run: |
+          docker run --rm \
+            -v "$RUNNER_TEMP/tarballs:/tarballs:ro" \
+            -e CI \
+            -e GITHUB_ACTIONS \
+            -e ACTIONS_ID_TOKEN_REQUEST_URL \
+            -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -e GITHUB_REPOSITORY \
+            -e GITHUB_REPOSITORY_ID \
+            -e GITHUB_REPOSITORY_OWNER \
+            -e GITHUB_REPOSITORY_OWNER_ID \
+            -e GITHUB_WORKFLOW_REF \
+            -e GITHUB_WORKFLOW_SHA \
+            -e GITHUB_SHA \
+            -e GITHUB_REF \
+            -e GITHUB_REF_NAME \
+            -e GITHUB_SERVER_URL \
+            -e GITHUB_RUN_ID \
+            -e GITHUB_RUN_ATTEMPT \
+            -e GITHUB_EVENT_NAME \
+            -e RUNNER_ENVIRONMENT \
+            docker.io/library/node:26.13.1-alpine \
+            sh -ec '
+              while IFS="$(printf "\t")" read -r NAME VER TGZ; do
+                if npm view "${NAME}@${VER}" version >/dev/null 2>&1; then
+                  echo "${NAME}@${VER} is already published"
+                else
+                  echo "==> Publishing ${NAME}@${VER}"
+                  npm publish "/tarballs/${TGZ}" --provenance --access public
+                fi
+              done < /tarballs/manifest.tsv
+            '
+
+  github-release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create GitHub Release from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#v}"
+          NOTES=$(awk -v ver="$VER" '
+            $0 ~ "^## \\[?v?" ver "(\\]| |$)" { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md)
+          if [ -z "$NOTES" ]; then
+            NOTES="Release ${TAG}"
+          fi
+          gh release create "$TAG" --title "$TAG" --notes "$NOTES"
+
+  notify-nexus-release:
+    name: Notify Nexus Catalog
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-npm]
+    runs-on: [self-hosted, build]
+    continue-on-error: true
+    steps:
+      - name: Report release to Nexus dev and prod catalogs
+        env:
+          NEXUS_DEV_SDK_RELEASE_TOKEN: ${{ secrets.NEXUS_DEV_SDK_RELEASE_TOKEN }}
+          NEXUS_PROD_SDK_RELEASE_TOKEN: ${{ secrets.NEXUS_PROD_SDK_RELEASE_TOKEN }}
+        run: |
+          set -eu
+          VERSION="${GITHUB_REF_NAME#v}"
+          RELEASE_URL="https://www.npmjs.com/package/@westyx-nexus/sdk-react-native/v/${VERSION}"
+          PAYLOAD=$(printf '{"version":"%s","release_url":"%s"}' "$VERSION" "$RELEASE_URL")
+          notify() {
+            ENV_NAME="$1"
+            BASE_URL="$2"
+            TOKEN="$3"
+            if [ -z "$TOKEN" ]; then
+              echo "Skipping ${ENV_NAME}: token not configured"
+              return 0
+            fi
+            echo "Reporting react-native ${VERSION} to ${ENV_NAME} (${BASE_URL})..."
+            curl -fsS --max-time 15 -X POST "${BASE_URL}/v1/internal/sdk-versions/react-native" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD"
+            echo ""
+          }
+          notify "dev"  "https://api.westyx.cloud" "${NEXUS_DEV_SDK_RELEASE_TOKEN:-}" || true
+          notify "prod" "https://api.westyx.dev"   "${NEXUS_PROD_SDK_RELEASE_TOKEN:-}" || true
