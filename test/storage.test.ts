@@ -134,7 +134,7 @@ describe('loadCachedSnapshot / saveCachedSnapshot', () => {
       };
       expect(await loadCachedSnapshot(storage, 'k', logger)).toBeNull();
     }
-    expect(logger.warns.length).toBe(3);
+    expect(logger.warns).toHaveLength(3);
   });
 
   it('catches and logs storage I/O rejections without throwing', async () => {
@@ -148,7 +148,7 @@ describe('loadCachedSnapshot / saveCachedSnapshot', () => {
     await expect(loadCachedSnapshot(storage, 'k', logger)).resolves.toBeNull();
     await expect(saveCachedSnapshot(storage, 'k', '{}', logger)).resolves.toBeUndefined();
     await expect(removeCachedSnapshot(storage, 'k', logger)).resolves.toBeUndefined();
-    expect(logger.warns.length).toBe(3);
+    expect(logger.warns).toHaveLength(3);
   });
 
   it('falls back to setItem(key, "") when removeItem is absent', async () => {

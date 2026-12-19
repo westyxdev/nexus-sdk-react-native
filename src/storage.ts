@@ -23,7 +23,8 @@ const STORAGE_KEY_PREFIX = 'nexus:v1:';
  */
 export function deriveStorageKey(baseUrl: string, apiKey: string): string {
   const normalisedBase = normaliseBaseUrl(baseUrl);
-  return `${STORAGE_KEY_PREFIX}${sha256Hex(`${normalisedBase}\0${apiKey}`)}`;
+  const digest = sha256Hex(`${normalisedBase}\0${apiKey}`);
+  return `${STORAGE_KEY_PREFIX}${digest}`;
 }
 
 function normaliseBaseUrl(baseUrl: string): string {
