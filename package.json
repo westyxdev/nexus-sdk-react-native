@@ -1,6 +1,6 @@
 {
   "name": "@westyx-nexus/sdk-react-native",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Official React Native SDK for the Westyx Nexus platform - configs, feature flags, and offline snapshot cache.",
   "keywords": [
     "westyx",

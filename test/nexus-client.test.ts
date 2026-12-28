@@ -12,6 +12,7 @@ import {
   type NexusStorage,
 } from '../src';
 import { type SyncSnapshot, serializeSnapshot } from '../src/core';
+import pkg from '../package.json' with { type: 'json' };
 
 const BASE_URL = 'https://blue-ocean-a5rx7.westyx.dev';
 const API_KEY = 'wxp_test_mobile_key';
@@ -235,7 +236,7 @@ describe('NexusClient offline cache & stale-while-revalidate boot', () => {
     expect(client.hydratedFromCache).toBe(false);
     expect(client.getConfig('greeting')).toBe('Hi');
     expect(client.getFlag('beta')).toBe(true);
-    expect(sdkHeaders).toEqual(['react-native/0.1.0']);
+    expect(sdkHeaders).toEqual([`react-native/${pkg.version}`]);
     await vi.waitFor(() => {
       expect(storage.writes).toBe(1);
     });

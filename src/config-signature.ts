@@ -61,6 +61,7 @@ export function configSignature(config: unknown): string {
     return [
       part(c.baseUrl),
       typeof c.apiKey === 'string' ? `k${fingerprint(c.apiKey)}` : part(c.apiKey),
+      part(c.devServerUrl),
       part(c.ttlMs),
       part(c.requestTimeoutMs),
       part(c.backgroundPolling),

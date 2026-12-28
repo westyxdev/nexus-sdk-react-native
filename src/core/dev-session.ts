@@ -1,6 +1,6 @@
 // GENERATED FILE - DO NOT EDIT.
 //
-// Copied from the shared sources (@westyx-nexus/sdk-internal v0.23.1), which
+// Copied from the shared sources (@westyx-nexus/sdk-internal v0.25.0), which
 // are where this file is written and tested. Editing it here would create a
 // second version of the client - the exact problem the shared sources
 // exist to prevent - and the integrity job in this repository's pipeline would
@@ -10,12 +10,15 @@
 // `node scripts/sync-to-sdks.mjs`, and commit the result in every target.
 
 import { type AuthSource } from './auth';
-import { isLoopbackHost } from './config';
-import { NexusClosedError, NexusDevSessionError, stripControl } from './errors';
+import { isDevOrigin, isLoopbackHost } from './config';
+import { NexusClosedError, NexusConfigError, NexusDevSessionError, stripControl } from './errors';
 import { ERROR_BODY_SNIPPET_BYTES, fetchAndRead, readBodyText } from './http';
 
 /** The broker path `westyx dev run` serves through the dev server's proxy, on the page's own origin. */
 export const DEV_SESSION_PATH = '/__westyx/session';
+
+/** Same-origin API prefix served by `devbroker` when proxying over a `wxnet` tunnel. */
+export const DEV_API_PATH = '/__westyx/api';
 
 /** Renew this long before expiry, matching the backend SDKs' refresh window. */
 const RENEW_BEFORE_MS = 60_000;
@@ -36,6 +39,14 @@ const NOT_PROXIED =
   "/__westyx is not proxied - start the app with 'westyx dev run', and add the /__westyx proxy " +
   'entry to the dev server configuration (see the SDK docs)';
 
+/** Host-supplied dev-session overrides for non-browser runtimes (e.g. React Native / Metro). */
+export interface DevSessionOptions {
+  /** Dev-server origin (e.g. `http://10.0.2.2:8081` or `http://192.168.1.42:8081`). */
+  readonly origin: string;
+  /** Explicit dev-mode flag from the host runtime (e.g. `__DEV__`); must be `true`. */
+  readonly allowNonBrowser: boolean;
+}
+
 /** A developer session for one service, as the broker hands it out. */
 export interface DevSession {
   readonly endpoint: string;
@@ -43,21 +54,34 @@ export interface DevSession {
   readonly expiresAt: number;
 }
 
-/** Fetches and validates the broker's answer, under one deadline. Relative URL: the dev server proxies it. */
+/** Fetches and validates the broker's answer, under one deadline. Relative URL unless `origin` is given. */
 export async function fetchDevSession(
   timeoutMs: number,
   signal?: AbortSignal,
   fetchFn?: typeof fetch,
+  origin?: string,
 ): Promise<DevSession> {
+  let normalizedOrigin: string | undefined;
+  if (origin !== undefined) {
+    if (!isDevOrigin(origin)) {
+      throw new NexusConfigError(
+        'baseUrl',
+        'dev session origin must be http(s) on loopback, 10.0.2.2, RFC1918, or .local without userinfo, path, query, or fragment',
+        '(redacted)',
+      );
+    }
+    normalizedOrigin = new URL(origin.trim()).origin;
+  }
+  const url = normalizedOrigin !== undefined ? `${normalizedOrigin}${DEV_SESSION_PATH}` : DEV_SESSION_PATH;
   let session: DevSession;
   try {
     session = await fetchAndRead(
-      DEV_SESSION_PATH,
+      url,
       // FETCH_ISOLATION adds credentials: 'omit', cache: 'no-store' and referrerPolicy: 'no-referrer'.
       { method: 'GET', redirect: 'error' },
       timeoutMs,
       'dev-session',
-      readSession,
+      (response, readSignal) => readSession(response, readSignal, normalizedOrigin),
       signal,
       fetchFn,
     );
@@ -72,7 +96,11 @@ export async function fetchDevSession(
   return session;
 }
 
-async function readSession(response: Response, signal: AbortSignal): Promise<DevSession> {
+async function readSession(
+  response: Response,
+  signal: AbortSignal,
+  devOrigin?: string,
+): Promise<DevSession> {
   const mediaType = (response.headers.get('Content-Type') ?? '').split(';')[0]!.trim().toLowerCase();
   const isJson = mediaType === 'application/json';
   if (response.status === 404 || (response.status === 200 && !isJson)) {
@@ -93,6 +121,7 @@ async function readSession(response: Response, signal: AbortSignal): Promise<Dev
   }
   return parseSession(
     await readBodyText(response, 'dev-session', DEV_SESSION_BODY_LIMIT_BYTES, signal),
+    devOrigin,
   );
 }
 
@@ -114,7 +143,7 @@ function malformed(field: string): NexusDevSessionError {
   return new NexusDevSessionError(`malformed dev session response: ${field}`);
 }
 
-function parseSession(text: string): DevSession {
+function parseSession(text: string, devOrigin?: string): DevSession {
   let body: unknown;
   try {
     body = JSON.parse(text);
@@ -122,13 +151,42 @@ function parseSession(text: string): DevSession {
     throw malformed('not JSON');
   }
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw malformed('not an object');
-  const { endpoint, token, expires_at: expiresAtRaw } = body as Record<string, unknown>;
-
-  if (typeof endpoint !== 'string' || !isServiceEndpoint(endpoint)) throw malformed('endpoint');
+  const { endpoint: rawEndpoint, token, expires_at: expiresAtRaw } = body as Record<string, unknown>;
+  const endpoint = resolveSessionEndpoint(rawEndpoint, devOrigin);
+  if (endpoint === null) throw malformed('endpoint');
   if (typeof token !== 'string' || !TOKEN_SHAPE.test(token)) throw malformed('token');
   const expiresAt = typeof expiresAtRaw === 'string' ? Date.parse(expiresAtRaw) : Number.NaN;
   if (Number.isNaN(expiresAt) || expiresAt <= Date.now()) throw malformed('expires_at');
   return { endpoint, token, expiresAt };
+}
+
+function resolveSessionEndpoint(value: unknown, devOrigin?: string): string | null {
+  if (typeof value !== 'string') return null;
+  if (value === DEV_API_PATH) {
+    if (devOrigin !== undefined) {
+      return isDevOrigin(devOrigin) ? `${new URL(devOrigin.trim()).origin}${DEV_API_PATH}` : null;
+    }
+    return resolveSameOriginApiEndpoint();
+  }
+  if (!isServiceEndpoint(value)) return null;
+  if (devOrigin !== undefined && isDevOrigin(devOrigin)) {
+    const originHost = new URL(devOrigin.trim()).hostname;
+    const endpointHost = new URL(value).hostname;
+    if (!isLoopbackHost(originHost) && isLoopbackHost(endpointHost)) {
+      throw new NexusDevSessionError(
+        'malformed dev session response: loopback endpoint is not reachable from a non-loopback dev origin',
+      );
+    }
+  }
+  return value;
+}
+
+function resolveSameOriginApiEndpoint(): string | null {
+  const origin = (globalThis as { location?: { origin?: unknown } }).location?.origin;
+  if (typeof origin !== 'string' || !isServiceEndpoint(origin)) return null;
+  const url = new URL(origin);
+  if (url.pathname !== '/' || !isLoopbackHost(url.hostname)) return null;
+  return `${url.origin}${DEV_API_PATH}`;
 }
 
 /** An origin plus optional path: https, or http on loopback only; no userinfo, query or fragment. */
@@ -147,17 +205,30 @@ function isServiceEndpoint(value: string): boolean {
 /** A developer session from the broker, sent as `Authorization: Bearer` and renewed before expiry. */
 export class DevSessionAuth implements AuthSource {
   readonly description = 'developer session';
+  readonly devTunnelBaseUrl: string | undefined;
   #session: DevSession;
   readonly #timeoutMs: number;
   readonly #fetchFn: typeof fetch | undefined;
+  readonly #devOrigin: string | undefined;
   #refreshing: Promise<void> | null = null;
   /** No broker fetch before this instant, after one failed. */
   #retryAfter = 0;
 
-  constructor(session: DevSession, timeoutMs: number, fetchFn?: typeof fetch) {
+  constructor(session: DevSession, timeoutMs: number, fetchFn?: typeof fetch, devOrigin?: string) {
     this.#session = session;
     this.#timeoutMs = timeoutMs;
     this.#fetchFn = fetchFn;
+    if (devOrigin !== undefined) {
+      if (!isDevOrigin(devOrigin)) {
+        throw new NexusConfigError(
+          'baseUrl',
+          'dev session origin must be http(s) on loopback, 10.0.2.2, RFC1918, or .local without userinfo, path, query, or fragment',
+          '(redacted)',
+        );
+      }
+      this.#devOrigin = new URL(devOrigin.trim()).origin;
+      this.devTunnelBaseUrl = `${this.#devOrigin}${DEV_API_PATH}`;
+    }
   }
 
   /** The service endpoint the session belongs to. */
@@ -200,10 +271,10 @@ export class DevSessionAuth implements AuthSource {
   }
 
   private async fetchNext(): Promise<void> {
-    const next = await fetchDevSession(this.#timeoutMs, undefined, this.#fetchFn);
+    const next = await fetchDevSession(this.#timeoutMs, undefined, this.#fetchFn, this.#devOrigin);
     if (next.endpoint !== this.#session.endpoint) {
       throw new NexusDevSessionError(
-        `the Westyx dev session now names a different service (${next.endpoint}) - restart 'westyx dev run'`,
+        "the Westyx dev session now names a different service - restart 'westyx dev run'",
       );
     }
     this.#session = next;

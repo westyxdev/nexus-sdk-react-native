@@ -5,10 +5,17 @@ import {
   type NexusCoreConfig,
   type ResolvedConfig,
   type SyncSnapshot,
+  isDevOrigin,
+  isDevSessionConfig,
   resolveConfig,
 } from './core';
 import { MAX_TIMER_MS, clampTimerMs } from './core/backoff';
-import { type AppStateLike, type AppStateStatusLike, resolveDefaultAppState } from './rn-app-state';
+import {
+  type AppStateLike,
+  type AppStateStatusLike,
+  resolveDefaultAppState,
+  resolveDefaultDevServerOrigin,
+} from './rn-app-state';
 import {
   type NexusStorage,
   deriveStorageKey,
@@ -32,6 +39,9 @@ export const DEFAULT_FOREGROUND_REFRESH_MIN_INTERVAL_MS = 60_000;
 /** Polling behaviour while the app is backgrounded or inactive. */
 export type BackgroundPollingMode = 'minimal' | 'off';
 
+/** Origin of the snapshot currently held by the client. */
+export type NexusSnapshotSource = 'cache' | 'network';
+
 /** Configuration for the Westyx Nexus React Native SDK. */
 export interface NexusConfig
   extends Omit<
@@ -40,6 +50,8 @@ export interface NexusConfig
   > {
   /** Optional offline snapshot storage adapter (AsyncStorage, MMKV, or custom). */
   storage?: NexusStorage;
+  /** Optional Metro dev-server origin override for keyless `__DEV__` sessions (e.g. `` `http://${Constants.expoConfig?.hostUri}` ``; scheme required, no path). */
+  devServerUrl?: string;
   /** Polling mode while app is not active. Defaults to `'minimal'`. */
   backgroundPolling?: BackgroundPollingMode;
   /** Polling interval in milliseconds when `backgroundPolling` is `'minimal'`. Defaults to 1 800 000. */
@@ -85,6 +97,30 @@ export class NexusClient extends NexusCoreClient {
       sdkHeader: SDK_HEADER,
     };
 
+    if (isDevSessionConfig(coreConfig)) {
+      if ((globalThis as { __DEV__?: unknown }).__DEV__ !== true) {
+        throw new NexusConfigError(
+          'baseUrl',
+          'keyless developer sessions are allowed only in __DEV__ builds - set baseUrl and apiKey',
+        );
+      }
+      const origin = await resolveDevOrigin(config.devServerUrl);
+      if (signal?.aborted) throw new NexusClosedError();
+
+      const appState = mobile.appState ?? (await resolveDefaultAppState());
+      if (signal?.aborted) throw new NexusClosedError();
+
+      // Dev sessions are ephemeral: skip offline storage hydration and persistence.
+      const resolvedMobile: ResolvedMobileOptions = { ...mobile, storage: undefined, appState };
+      const { resolved, snapshot } = await NexusCoreClient.bootstrap(
+        coreConfig,
+        undefined,
+        signal,
+        { origin, allowNonBrowser: true },
+      );
+      return new NexusClient(resolved, snapshot, resolvedMobile, undefined, false);
+    }
+
     // Validate baseUrl / apiKey / ttlMs / requestTimeoutMs / fetch / logger up front
     // before touching storage or resolving AppState.
     const validated = resolveConfig(coreConfig);
@@ -127,6 +163,7 @@ export class NexusClient extends NexusCoreClient {
   private readonly foregroundRefreshMinIntervalMs: number;
   private readonly appState: AppStateLike | null;
   private readonly hydratedFromCacheValue: boolean;
+  private hasLiveSyncValue: boolean;
 
   private pollingActive = false;
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -152,6 +189,7 @@ export class NexusClient extends NexusCoreClient {
     this.foregroundRefreshMinIntervalMs = mobile.foregroundRefreshMinIntervalMs;
     this.appState = mobile.appState;
     this.hydratedFromCacheValue = hydratedFromCache;
+    this.hasLiveSyncValue = !hydratedFromCache;
     this.lastPersistedRevision = this.snapshotRevision;
 
     if (this.storage !== undefined && this.storageKey !== undefined) {
@@ -169,6 +207,16 @@ export class NexusClient extends NexusCoreClient {
   /** `true` when this client booted from `storage` instead of a blocking network sync. */
   get hydratedFromCache(): boolean {
     return this.hydratedFromCacheValue;
+  }
+
+  /** Whether the current snapshot originates from offline `'cache'` or a live `'network'` sync (200 or 304). */
+  get snapshotSource(): NexusSnapshotSource {
+    return this.hasLiveSyncValue ? 'network' : 'cache';
+  }
+
+  /** `true` once a live `GET /v1/sync` (200 or 304) has succeeded in this client's lifetime. */
+  get hasLiveSync(): boolean {
+    return this.hasLiveSyncValue;
   }
 
   /**
@@ -204,6 +252,11 @@ export class NexusClient extends NexusCoreClient {
   /** React Native SDK is polling-only; SSE streams are never opened on mobile. */
   protected override isStreamingSupported(): boolean {
     return false;
+  }
+
+  /** Marks that a live `GET /v1/sync` (HTTP 200 or 304) has completed. */
+  protected override onSnapshotReplaced(): void {
+    this.hasLiveSyncValue = true;
   }
 
   private persistIfChanged(): void {
@@ -387,6 +440,27 @@ function validateAppState(value: unknown): AppStateLike | null {
     throw new NexusConfigError('appState', 'must be an object with addEventListener', value);
   }
   return value as AppStateLike;
+}
+
+async function resolveDevOrigin(explicit: unknown): Promise<string> {
+  if (explicit !== undefined) {
+    if (typeof explicit !== 'string' || !isDevOrigin(explicit)) {
+      throw new NexusConfigError(
+        'devServerUrl',
+        'must be an http(s) origin on loopback, RFC1918, or .local without userinfo, path, query, or fragment',
+        '(redacted)',
+      );
+    }
+    return new URL(explicit.trim()).origin;
+  }
+  const detected = await resolveDefaultDevServerOrigin();
+  if (detected === null || !isDevOrigin(detected)) {
+    throw new NexusConfigError(
+      'devServerUrl',
+      'could not determine a valid Metro dev-server origin - pass devServerUrl (e.g. http://10.0.2.2:8081) or run under Metro',
+    );
+  }
+  return detected;
 }
 
 function isForegroundState(state: AppStateStatusLike): boolean {

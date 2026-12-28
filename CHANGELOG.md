@@ -4,6 +4,18 @@ All notable changes to `@westyx-nexus/sdk-react-native` and `@westyx-nexus/openf
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-28
+
+Shared core `@westyx-nexus/sdk-internal` `0.25.0`. Both packages share the version (`@westyx-nexus/openfeature-provider-react-native` requires `@westyx-nexus/sdk-react-native` `>=0.2.0`).
+
+### Added
+- Reactive snapshot source tracking: `NexusSnapshotSource` (`'cache' | 'network'`), `client.snapshotSource`, `client.hasLiveSync`, `useNexusSnapshotSource()`, and `useNexusHasLiveSync()`. Both transition to `'network'` / `true` on the first live `GET /v1/sync` (HTTP 200 or 304) while `hydratedFromCache` remains unchanged.
+- Transport sync error observability: `NexusConnectionState` (`'online' | 'offline' | 'degraded'`), `client.lastSyncError`, `client.connectionState`, `useNexusLastSyncError()`, and `useNexusConnectionState()`, while keeping `degraded` strictly server-refusal-only so foreground resume still refreshes when offline.
+- Keyless `__DEV__`-gated developer sessions via `westyx dev run` and Metro `/__westyx` proxy: optional `NexusConfig.devServerUrl` override (included in `configSignature`), automatic `NativeModules.SourceCode.scriptURL` origin discovery, and fail-closed `__DEV__` validation. Dev sessions skip offline `storage`.
+
+### Fixed
+- `sameValue()` now treats distinct `Error` instances as unequal so consecutive distinct sync errors re-render `useNexusLastSyncError()` subscribers.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

@@ -1,6 +1,6 @@
 // GENERATED FILE - DO NOT EDIT.
 //
-// Copied from the shared sources (@westyx-nexus/sdk-internal v0.23.1), which
+// Copied from the shared sources (@westyx-nexus/sdk-internal v0.25.0), which
 // are where this file is written and tested. Editing it here would create a
 // second version of the client - the exact problem the shared sources
 // exist to prevent - and the integrity job in this repository's pipeline would
@@ -24,6 +24,7 @@ export type {
   ConfigEntry,
   FlagEntry,
   NexusChangeListener,
+  NexusConnectionState,
   NexusHaltReason,
   NexusStreamState,
   NexusSyncError,
@@ -35,7 +36,7 @@ export type {
 export { KeyAuth } from './auth';
 export type { AuthSource } from './auth';
 export { DEV_SESSION_PATH, DevSessionAuth, fetchDevSession } from './dev-session';
-export type { DevSession } from './dev-session';
+export type { DevSession, DevSessionOptions } from './dev-session';
 
 // Configuration
 export {
@@ -45,6 +46,8 @@ export {
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_TTL_MS,
   assertPublicKey,
+  isDevHost,
+  isDevOrigin,
   isDevSessionConfig,
   redactKey,
   resolveConfig,

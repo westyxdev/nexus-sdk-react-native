@@ -1,6 +1,6 @@
 // GENERATED FILE - DO NOT EDIT.
 //
-// Copied from the shared sources (@westyx-nexus/sdk-internal v0.23.1), which
+// Copied from the shared sources (@westyx-nexus/sdk-internal v0.25.0), which
 // are where this file is written and tested. Editing it here would create a
 // second version of the client - the exact problem the shared sources
 // exist to prevent - and the integrity job in this repository's pipeline would
@@ -20,6 +20,8 @@ export interface AuthSource {
   renew(): Promise<boolean>;
   /** How the source is described in logs - never the credential itself. */
   readonly description: string;
+  /** @internal Validated dev-server tunnel base URL (`${origin}/__westyx/api`) for non-browser dev sessions. */
+  readonly devTunnelBaseUrl?: string | undefined;
 }
 
 /** A public API key, sent as `X-Nexus-API-Key`; a key cannot be renewed. */

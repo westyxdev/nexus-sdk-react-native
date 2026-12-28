@@ -1,6 +1,6 @@
 // GENERATED FILE - DO NOT EDIT.
 //
-// Copied from the shared sources (@westyx-nexus/sdk-internal v0.23.1), which
+// Copied from the shared sources (@westyx-nexus/sdk-internal v0.25.0), which
 // are where this file is written and tested. Editing it here would create a
 // second version of the client - the exact problem the shared sources
 // exist to prevent - and the integrity job in this repository's pipeline would
@@ -14,12 +14,13 @@ import { clampTimerMs, exponentialBackoffMs, jitter } from './backoff';
 import {
   type NexusCoreConfig,
   type ResolvedConfig,
+  isDevOrigin,
   isDevSessionConfig,
   isLoopbackHost,
   resolveConfig,
   resolveRequestTimeoutMs,
 } from './config';
-import { DevSessionAuth, fetchDevSession } from './dev-session';
+import { DevSessionAuth, type DevSessionOptions, fetchDevSession } from './dev-session';
 import {
   NexusApiError,
   NexusBillingError,
@@ -258,6 +259,9 @@ export type NexusChangeListener = () => void;
  */
 export type NexusStreamState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'polling';
 
+/** Overall sync connectivity state derived from server refusals and transport failures. */
+export type NexusConnectionState = 'online' | 'offline' | 'degraded';
+
 /** Why the client has stopped refreshing on its own; cleared by the next successful sync. */
 export type NexusHaltReason =
   | 'unauthorized'
@@ -330,6 +334,9 @@ export class NexusCoreClient {
   private quarantineUntil: Date | null = null;
   private haltReasonValue: NexusHaltReason | null = null;
   private haltRetryAfter = 0;
+  private lastSyncErrorValue: Error | null = null;
+  private lastSyncRefused = false;
+  private syncRetryAfter = 0;
 
   private syncAttempt = 0;
   private syncRetryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -374,9 +381,10 @@ export class NexusCoreClient {
     config: NexusCoreConfig,
     auth?: AuthSource,
     signal?: AbortSignal,
+    devSessionOptions?: DevSessionOptions,
   ): Promise<{ resolved: ResolvedConfig; snapshot: SyncSnapshot }> {
     if (auth === undefined && isDevSessionConfig(config)) {
-      return NexusCoreClient.bootstrapDevSession(config, signal);
+      return NexusCoreClient.bootstrapDevSession(config, signal, devSessionOptions);
     }
     const resolved = resolveConfig(config, auth);
     if (hostAborted(signal)) throw new NexusClosedError();
@@ -400,30 +408,51 @@ export class NexusCoreClient {
   private static async bootstrapDevSession(
     config: NexusCoreConfig,
     signal: AbortSignal | undefined,
+    devSessionOptions?: DevSessionOptions,
   ): Promise<{ resolved: ResolvedConfig; snapshot: SyncSnapshot }> {
-    if (!hasBrowserGlobals()) {
-      throw new NexusConfigError(
-        'baseUrl',
-        'neither baseUrl nor apiKey is set, and the developer session is available only in a ' +
-          'browser - pass both on the server',
-      );
-    }
-    // A production build with blank settings must not trust whatever its own origin serves at the broker path.
-    const hostname = (globalThis as { location?: { hostname?: unknown } }).location?.hostname;
-    if (typeof hostname !== 'string' || !isLoopbackHost(hostname)) {
-      throw new NexusConfigError(
-        'baseUrl',
-        'the developer session is available only on a loopback origin - set baseUrl and apiKey',
-      );
+    let origin: string | undefined;
+    if (devSessionOptions !== undefined) {
+      const allowNonBrowser: unknown = devSessionOptions.allowNonBrowser;
+      if (allowNonBrowser !== true) {
+        throw new NexusConfigError(
+          'baseUrl',
+          'non-browser developer sessions require explicit dev mode (allowNonBrowser: true) - set baseUrl and apiKey',
+        );
+      }
+      if (!isDevOrigin(devSessionOptions.origin)) {
+        throw new NexusConfigError(
+          'baseUrl',
+          'dev session origin must be http(s) on loopback, 10.0.2.2, RFC1918, or .local without userinfo, path, query, or fragment',
+          '(redacted)',
+        );
+      }
+      origin = new URL(devSessionOptions.origin.trim()).origin;
+    } else {
+      if (!hasBrowserGlobals()) {
+        throw new NexusConfigError(
+          'baseUrl',
+          'neither baseUrl nor apiKey is set, and the developer session is available only in a ' +
+            'browser - pass both on the server',
+        );
+      }
+      // A production build with blank settings must not trust whatever its own origin serves at the broker path.
+      const hostname = (globalThis as { location?: { hostname?: unknown } }).location?.hostname;
+      if (typeof hostname !== 'string' || !isLoopbackHost(hostname)) {
+        throw new NexusConfigError(
+          'baseUrl',
+          'the developer session is available only on a loopback origin - set baseUrl and apiKey',
+        );
+      }
     }
     const timeoutMs = resolveRequestTimeoutMs(config);
     if (hostAborted(signal)) throw new NexusClosedError();
     let auth: DevSessionAuth;
     try {
       auth = new DevSessionAuth(
-        await fetchDevSession(timeoutMs, signal, config.fetch),
+        await fetchDevSession(timeoutMs, signal, config.fetch, origin),
         timeoutMs,
         config.fetch,
+        origin,
       );
     } catch (err) {
       if (err instanceof NexusClosedError) throw err;
@@ -589,6 +618,18 @@ export class NexusCoreClient {
     );
   }
 
+  /** The most recent transport, timeout, 5xx, oversized, or invalid-JSON sync error, or `null`. */
+  get lastSyncError(): Error | null {
+    return this.lastSyncErrorValue;
+  }
+
+  /** Overall sync connectivity state (`'degraded'` for server refusals, `'offline'` for transport failures). */
+  get connectionState(): NexusConnectionState {
+    if (this.degraded || this.lastSyncRefused) return 'degraded';
+    if (this.lastSyncErrorValue !== null) return 'offline';
+    return 'online';
+  }
+
   /** The moment the current quarantine expires, or `null` when not quarantined. */
   get quarantinedUntil(): Date | null {
     return this.quarantineUntil;
@@ -703,6 +744,9 @@ export class NexusCoreClient {
     this.quarantineUntil = null;
     this.haltReasonValue = null;
     this.haltRetryAfter = 0;
+    this.lastSyncErrorValue = null;
+    this.lastSyncRefused = false;
+    this.syncRetryAfter = 0;
 
     if (next === null) {
       this.snapshot = { ...current, syncedAt: Date.now() };
@@ -731,6 +775,8 @@ export class NexusCoreClient {
     if (err instanceof NexusBillingError) {
       this.billingOverdueFlag = true;
       this.billingRetryAfter = Date.now() + BILLING_RETRY_INTERVAL_MS;
+      this.lastSyncErrorValue = null;
+      this.lastSyncRefused = true;
       this.resolved.logger.warn('nexus: sync refused - payment required', {
         status: 402,
         retry_in_ms: BILLING_RETRY_INTERVAL_MS,
@@ -742,6 +788,8 @@ export class NexusCoreClient {
     if (err instanceof NexusEnvironmentDisabledError) {
       // Retrying cannot succeed until someone switches the environment on.
       this.environmentDisabledUntil = Date.now() + BILLING_RETRY_INTERVAL_MS;
+      this.lastSyncErrorValue = null;
+      this.lastSyncRefused = true;
       this.resolved.logger.warn('nexus: sync refused - environment switched off', {
         status: 403,
         code: err.code,
@@ -753,6 +801,8 @@ export class NexusCoreClient {
 
     if (err instanceof NexusQuarantinedError) {
       this.quarantineUntil = err.expiresAt;
+      this.lastSyncErrorValue = null;
+      this.lastSyncRefused = true;
       this.resolved.logger.warn('nexus: sync refused - quarantined', {
         reason: err.reason,
         expires_at: err.expiresAt.toISOString(),
@@ -769,7 +819,11 @@ export class NexusCoreClient {
     }
 
     if (err instanceof NexusResponseTooLargeError) {
+      this.lastSyncErrorValue = err;
+      this.lastSyncRefused = false;
+      this.syncRetryAfter = Date.now() + HALT_RETRY_INTERVAL_MS;
       this.resolved.logger.error('nexus: sync failed - not retrying', { cause: err });
+      this.notifyListeners();
       return;
     }
 
@@ -782,9 +836,21 @@ export class NexusCoreClient {
 
   /** Schedules the next sync attempt on the backoff schedule, with jitter. */
   private scheduleSyncRetry(err: unknown): void {
+    const isRefusal =
+      (err instanceof NexusApiError || err instanceof NexusServerError) &&
+      err.status >= 400 &&
+      err.status < 500;
+    if (isRefusal) {
+      this.lastSyncRefused = true;
+      this.lastSyncErrorValue = null;
+    } else {
+      this.lastSyncRefused = false;
+      this.lastSyncErrorValue = normalizeSyncError(err);
+    }
     this.syncAttempt += 1;
     const serverAsked = err instanceof NexusServerError ? err.retryAfterMs : null;
     const delay = serverAsked ?? jitter(exponentialBackoffMs(this.syncAttempt));
+    this.syncRetryAfter = Date.now() + delay;
 
     this.resolved.logger.warn('nexus: sync failed - retrying', {
       status: err instanceof NexusServerError ? err.status : undefined,
@@ -794,6 +860,8 @@ export class NexusCoreClient {
       cause: err,
     });
     this.dispatchObserver((o) => o.onFallback?.(FALLBACK_REASON_TRANSPORT));
+    this.notifyListeners();
+    if (this.closed) return;
 
     this.clearTimer('syncRetryTimer');
     this.syncRetryTimer = setTimeout(() => {
@@ -808,12 +876,14 @@ export class NexusCoreClient {
     if (this.billingOverdueFlag && now < this.billingRetryAfter) return true;
     if (now < this.environmentDisabledUntil) return true;
     if (now < this.haltRetryAfter) return true;
+    if (now < this.syncRetryAfter) return true;
     return false;
   }
 
   /**
    * Fires a coalesced, non-throwing background refresh unless the client is closed or held
-   * (quarantine, billing overdue, environment disabled, or halt window).
+   * (quarantine, billing overdue, environment disabled, halt window, sync retry backoff, or
+   * oversized-response hold).
    */
   protected triggerBackgroundRefresh(): void {
     if (this.closed || this.inFlight !== null) return;
@@ -1489,6 +1559,8 @@ export class NexusCoreClient {
     const changed = this.haltReasonValue !== reason;
     this.haltReasonValue = reason;
     this.haltRetryAfter = Date.now() + HALT_RETRY_INTERVAL_MS;
+    this.lastSyncErrorValue = null;
+    this.lastSyncRefused = true;
     if (changed) {
       this.resolved.logger.warn('nexus: refused by the server - pausing background refresh', {
         reason,
@@ -1567,6 +1639,11 @@ export class NexusCoreClient {
 }
 
 // ── Module-level helpers ─────────────────────────────────────────────────────
+
+/** Normalizes non-`Error` sync rejections so `lastSyncError` is always an `Error` instance. */
+function normalizeSyncError(err: unknown): Error {
+  return err instanceof Error ? err : new NexusError('nexus: sync failed', err);
+}
 
 /** Whether the primitives a fetch-based event stream needs are present. */
 export function hasStreamingPrimitives(): boolean {
