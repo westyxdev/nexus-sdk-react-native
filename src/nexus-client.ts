@@ -98,27 +98,7 @@ export class NexusClient extends NexusCoreClient {
     };
 
     if (isDevSessionConfig(coreConfig)) {
-      if ((globalThis as { __DEV__?: unknown }).__DEV__ !== true) {
-        throw new NexusConfigError(
-          'baseUrl',
-          'keyless developer sessions are allowed only in __DEV__ builds - set baseUrl and apiKey',
-        );
-      }
-      const origin = await resolveDevOrigin(config.devServerUrl);
-      if (signal?.aborted) throw new NexusClosedError();
-
-      const appState = mobile.appState ?? (await resolveDefaultAppState());
-      if (signal?.aborted) throw new NexusClosedError();
-
-      // Dev sessions are ephemeral: skip offline storage hydration and persistence.
-      const resolvedMobile: ResolvedMobileOptions = { ...mobile, storage: undefined, appState };
-      const { resolved, snapshot } = await NexusCoreClient.bootstrap(
-        coreConfig,
-        undefined,
-        signal,
-        { origin, allowNonBrowser: true },
-      );
-      return new NexusClient(resolved, snapshot, resolvedMobile, undefined, false);
+      return NexusClient.createDevSession(config.devServerUrl, coreConfig, mobile, signal);
     }
 
     // Validate baseUrl / apiKey / ttlMs / requestTimeoutMs / fetch / logger up front
@@ -153,6 +133,35 @@ export class NexusClient extends NexusCoreClient {
     }
 
     const { resolved, snapshot } = await NexusCoreClient.bootstrap(coreConfig, undefined, signal);
+    return new NexusClient(resolved, snapshot, resolvedMobile, undefined, false);
+  }
+
+  private static async createDevSession(
+    devServerUrl: string | undefined,
+    coreConfig: NexusCoreConfig,
+    mobile: ResolvedMobileOptions,
+    signal: AbortSignal | undefined,
+  ): Promise<NexusClient> {
+    if ((globalThis as { __DEV__?: unknown }).__DEV__ !== true) {
+      throw new NexusConfigError(
+        'baseUrl',
+        'keyless developer sessions are allowed only in __DEV__ builds - set baseUrl and apiKey',
+      );
+    }
+    const origin = await resolveDevOrigin(devServerUrl);
+    if (signal?.aborted) throw new NexusClosedError();
+
+    const appState = mobile.appState ?? (await resolveDefaultAppState());
+    if (signal?.aborted) throw new NexusClosedError();
+
+    // Dev sessions are ephemeral: skip offline storage hydration and persistence.
+    const resolvedMobile: ResolvedMobileOptions = { ...mobile, storage: undefined, appState };
+    const { resolved, snapshot } = await NexusCoreClient.bootstrap(
+      coreConfig,
+      undefined,
+      signal,
+      { origin, allowNonBrowser: true },
+    );
     return new NexusClient(resolved, snapshot, resolvedMobile, undefined, false);
   }
 
