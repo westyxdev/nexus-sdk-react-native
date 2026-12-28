@@ -3,6 +3,7 @@
  */
 export function sameValue(a: unknown, b: unknown): boolean {
   if (Object.is(a, b)) return true;
+  if (a instanceof Error || b instanceof Error) return false;
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
 
   if (Array.isArray(a) || Array.isArray(b)) {

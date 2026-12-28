@@ -1,6 +1,6 @@
 {
   "name": "@westyx-nexus/openfeature-provider-react-native",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OpenFeature bridge provider for @westyx-nexus/sdk-react-native",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -30,7 +30,7 @@
   },
   "peerDependencies": {
     "@openfeature/web-sdk": "^1.10.0",
-    "@westyx-nexus/sdk-react-native": ">=0.1.0"
+    "@westyx-nexus/sdk-react-native": ">=0.2.0"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.2",

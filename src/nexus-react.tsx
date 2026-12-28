@@ -9,10 +9,15 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { NexusClosedError, type NexusHaltReason, type NexusSyncError } from './core';
+import {
+  NexusClosedError,
+  type NexusConnectionState,
+  type NexusHaltReason,
+  type NexusSyncError,
+} from './core';
 import { configSignature } from './config-signature';
 import { sameValue } from './equality';
-import { NexusClient, type NexusConfig } from './nexus-client';
+import { NexusClient, type NexusConfig, type NexusSnapshotSource } from './nexus-client';
 import { NexusNotInitializedError } from './nexus-errors';
 
 const NexusContext = createContext<NexusClient | null>(null);
@@ -199,6 +204,26 @@ export function useNexusHydratedFromCache(): boolean {
   return useNexus().hydratedFromCache;
 }
 
+/** Whether the active snapshot came from offline `'cache'` or a live `'network'` sync (200 or 304). */
+export function useNexusSnapshotSource(): NexusSnapshotSource {
+  return useNexusValue(selectSnapshotSource);
+}
+
+/** `true` once a live `GET /v1/sync` (200 or 304) has succeeded in this client's lifetime. */
+export function useNexusHasLiveSync(): boolean {
+  return useNexusValue(selectHasLiveSync);
+}
+
+/** Most recent transport, timeout, 5xx, oversized, or invalid-JSON sync error, or `null`. */
+export function useNexusLastSyncError(): Error | null {
+  return useNexusValue(selectLastSyncError);
+}
+
+/** Overall sync connectivity state (`'online' | 'offline' | 'degraded'`). */
+export function useNexusConnectionState(): NexusConnectionState {
+  return useNexusValue(selectConnectionState);
+}
+
 /** A stable callback that refreshes the cache from `GET /v1/sync`. */
 export function useNexusSync(): () => Promise<void> {
   const client = useNexus();
@@ -270,3 +295,7 @@ const selectHaltReason = (client: NexusClient): NexusHaltReason | null => client
 const selectQuarantinedUntil = (client: NexusClient): number | null =>
   client.quarantinedUntil ? client.quarantinedUntil.getTime() : null;
 const selectSyncErrors = (client: NexusClient): readonly NexusSyncError[] => client.syncErrors;
+const selectSnapshotSource = (client: NexusClient): NexusSnapshotSource => client.snapshotSource;
+const selectHasLiveSync = (client: NexusClient): boolean => client.hasLiveSync;
+const selectLastSyncError = (client: NexusClient): Error | null => client.lastSyncError;
+const selectConnectionState = (client: NexusClient): NexusConnectionState => client.connectionState;

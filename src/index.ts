@@ -10,6 +10,7 @@ export type {
   AppStateStatusLike,
   BackgroundPollingMode,
   NexusConfig,
+  NexusSnapshotSource,
 } from './nexus-client';
 export { deriveStorageKey } from './storage';
 export type { NexusStorage } from './storage';
@@ -23,11 +24,15 @@ export {
   useFlag,
   useNexus,
   useNexusBillingOverdue,
+  useNexusConnectionState,
   useNexusDegraded,
   useNexusHaltReason,
+  useNexusHasLiveSync,
   useNexusHydratedFromCache,
   useNexusKind,
+  useNexusLastSyncError,
   useNexusQuarantinedUntil,
+  useNexusSnapshotSource,
   useNexusSync,
   useNexusSyncErrors,
   useNexusSyncedAt,
@@ -38,6 +43,7 @@ export type { NexusProviderProps, NexusProviderStatus } from './nexus-react';
 export { NOOP_LOGGER, assertPublicKey } from './core';
 export type {
   NexusChangeListener,
+  NexusConnectionState,
   NexusHaltReason,
   NexusLogFields,
   NexusLogger,

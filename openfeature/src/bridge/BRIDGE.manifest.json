@@ -1,8 +1,8 @@
 {
-  "version": "0.23.1",
+  "version": "0.25.0",
   "files": {
-    "json-value.ts": "cb937112529604c01526a106a4d7340c4941104f6c7c206e9464f1af5ce630c4",
-    "options.ts": "09ea47fedb97ca4104820f74ee7e007a2ee8eec1da64da897789db768a6f704e",
-    "targeting.ts": "ebe698126ebaa11d0e5f1d742933a70f87a9085d00145282dff78e8a06cb677b"
+    "json-value.ts": "4861d8f525a68a99874b26d07937df8c322c1e03d3bad21b1d4b399aaea03f17",
+    "options.ts": "5895461d48572f1e45a5404202d9c3c974a64f1c4c594b9788c083f39c2ffd92",
+    "targeting.ts": "73c65ee481b390d34895a44cc5efa2d578cccab7b34c88cc381cb00a4882c82d"
   }
 }

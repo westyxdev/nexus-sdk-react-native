@@ -1,6 +1,6 @@
 // GENERATED FILE - DO NOT EDIT.
 //
-// Copied from the shared sources (@westyx-nexus/sdk-internal v0.23.1), which
+// Copied from the shared sources (@westyx-nexus/sdk-internal v0.25.0), which
 // are where this file is written and tested. Editing it here would create a
 // second version of the client - the exact problem the shared sources
 // exist to prevent - and the integrity job in this repository's pipeline would
@@ -143,6 +143,59 @@ export function isLoopbackHost(hostname: string): boolean {
   return /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(host) && host.split('.').every((part) => Number(part) <= 255);
 }
 
+const DEV_API_PATH_VALUE = '/__westyx/api';
+const MDNS_LABEL = /^[a-z0-9-]+$/;
+
+function isRfc1918Ipv4(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return false;
+    const n = Number(part);
+    if (n > 255) return false;
+    octets.push(n);
+  }
+  const [a, b] = octets as [number, number, number, number];
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return a === 192 && b === 168;
+}
+
+function isMdnsLocalHost(host: string): boolean {
+  if (!host.endsWith('.local') || host.length <= '.local'.length || host.startsWith('.')) {
+    return false;
+  }
+  const labels = host.split('.');
+  return labels.every(
+    (label) => label.length > 0 && !label.startsWith('-') && !label.endsWith('-') && MDNS_LABEL.test(label),
+  );
+}
+
+/** Hosts permitted as non-browser dev-server origins (loopback, RFC1918 IPv4 incl. emulator host, `.local` mDNS). */
+export function isDevHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return isLoopbackHost(host) || isRfc1918Ipv4(host) || isMdnsLocalHost(host);
+}
+
+/** Validates a non-browser dev-server origin (`http(s)` only, no userinfo/query/fragment/path, dev host). */
+export function isDevOrigin(origin: string): boolean {
+  if (typeof origin !== 'string') return false;
+  const trimmed = origin.trim();
+  if (trimmed === '' || trimmed.includes('?') || trimmed.includes('#')) return false;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (!url.host) return false;
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (url.username !== '' || url.password !== '') return false;
+  if (url.search !== '' || url.hash !== '' || url.pathname !== '/') return false;
+  return isDevHost(url.hostname);
+}
+
 /** A validated, fully resolved configuration. */
 export interface ResolvedConfig {
   readonly syncUrl: string;
@@ -273,7 +326,7 @@ function validateHooks(config: NexusCoreConfig): void {
 }
 
 /** The endpoint URL, refusing anything the request would otherwise drop silently or send in cleartext. */
-function parseBaseUrl(baseUrl: string): URL {
+function parseBaseUrl(baseUrl: string, auth?: AuthSource): URL {
   let url: URL;
   try {
     url = new URL(baseUrl);
@@ -287,7 +340,13 @@ function parseBaseUrl(baseUrl: string): URL {
     throw new NexusConfigError('baseUrl', 'must use http or https', url.protocol);
   }
   // Cleartext would expose the key and let anyone on the path rewrite flags and configs.
-  if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
+  // Non-browser dev sessions may use cleartext HTTP only for the exact validated /__westyx/api tunnel endpoint.
+  const isDevTunnel =
+    auth?.devTunnelBaseUrl !== undefined &&
+    auth.devTunnelBaseUrl === baseUrl &&
+    url.pathname === DEV_API_PATH_VALUE &&
+    isDevOrigin(url.origin);
+  if (url.protocol === 'http:' && !isLoopbackHost(url.hostname) && !isDevTunnel) {
     throw new NexusConfigError('baseUrl', 'must use https for a non-loopback host', url.host);
   }
   // Rejected rather than dropped: the endpoint is built from origin and path only.
@@ -340,7 +399,7 @@ export function resolveConfig(config: NexusCoreConfig, auth?: AuthSource): Resol
     );
   }
 
-  const url = parseBaseUrl(baseUrl);
+  const url = parseBaseUrl(baseUrl, auth);
 
   // The required-key check above guarantees a string whenever no auth was given.
   if (auth === undefined) assertPublicKey(apiKey!);
